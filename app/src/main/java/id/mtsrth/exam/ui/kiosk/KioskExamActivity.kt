@@ -9,7 +9,10 @@ import android.content.res.Configuration
 import android.graphics.pdf.PdfRenderer
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -23,6 +26,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -65,7 +71,10 @@ class KioskExamActivity : AppCompatActivity() {
     private var token: String = ""
     private var isMakeupExam: Boolean = false
     private var isFinishingLegitimately: Boolean = false
+    private var hasTriggeredUnauthorizedExit: Boolean = false
     private var clockTamperReported: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingExitFinishRunnable: Runnable? = null
 
     private var pdfRenderer: PdfRenderer? = null
     private var pdfPfd: ParcelFileDescriptor? = null
@@ -117,6 +126,7 @@ class KioskExamActivity : AppCompatActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemNavigationBars()
 
         extractIntentExtras()
         if (examId.isNotBlank()) {
@@ -236,6 +246,8 @@ class KioskExamActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (hasTriggeredUnauthorizedExit) return
+        hideSystemNavigationBars()
         registerBatteryReceiver()
         environmentMonitor.startMonitoring()
         if (isInMultiWindowMode) {
@@ -251,6 +263,29 @@ class KioskExamActivity : AppCompatActivity() {
         }
         // Jangan matikan environmentMonitor saat onPause agar perubahan Wi-Fi/Mode Pesawat/USB/Jam
         // tetap terdeteksi meski aktivitas sempat kehilangan foreground.
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!isFinishingLegitimately && !isChangingConfigurations) {
+            handleUnauthorizedExitAndLock(
+                "Terdeteksi meninggalkan ruang ujian (Tombol Home / Recent Apps). Sesi ujian dikunci — wajib PIN Pengawas melalui tombol Lanjutkan."
+            )
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isFinishingLegitimately && !isChangingConfigurations && !hasTriggeredUnauthorizedExit) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val isScreenInteractive = powerManager?.isInteractive != false
+            // Tangkap upaya pindah aplikasi saat layar aktif maupun saat unpin mengunci layar
+            if (isScreenInteractive || !kioskEnforcer.isPinned()) {
+                handleUnauthorizedExitAndLock(
+                    "Terdeteksi keluar dari Mode Kiosk (Back + Recents / Pindah Aplikasi). Sesi ujian dikunci — wajib PIN Pengawas melalui tombol Lanjutkan."
+                )
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -299,12 +334,25 @@ class KioskExamActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemNavigationBars()
+        }
+        if (hasTriggeredUnauthorizedExit) return
         val inGracePeriod = kioskEnforcer.isWithinGracePeriod() ||
             SystemClock.elapsedRealtime() < rotationGraceUntilElapsedMs
         environmentMonitor.onWindowFocusChanged(
             hasFocus = hasFocus,
             isKioskGracePeriod = inGracePeriod
         )
+    }
+
+    private fun hideSystemNavigationBars() {
+        runCatching {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
+        }
     }
 
     private fun applyEdgeToEdgeTheme(isDark: Boolean) {
@@ -360,8 +408,9 @@ class KioskExamActivity : AppCompatActivity() {
             },
             onUnpinnedAttempt = {
                 if (!isFinishingLegitimately) {
-                    securityAlertHelper.playLoudAlarmBeep(durationMs = 800)
-                    handleViolation(ViolationReason.UNAUTHORIZED_EXIT_ATTEMPT)
+                    handleUnauthorizedExitAndLock(
+                        "Terdeteksi melepas Kunci Layar Kiosk (Back + Recents). Sesi ujian ditutup — wajib PIN Pengawas melalui tombol Lanjutkan."
+                    )
                 }
             }
         )
@@ -382,12 +431,29 @@ class KioskExamActivity : AppCompatActivity() {
 
         secureStorage.activeExamId = examId
         secureStorage.activeExamIsMakeup = isMakeupExam
+        secureStorage.remainingExamSeconds = examRemainingSeconds
+        secureStorage.activeExamRequiresSupervisorResume = false
+        secureStorage.activeExamLeftElapsedMs = 0L
+        secureStorage.activeExamLeftWallMillis = 0L
 
+        val isExistingBan = penaltyManager.isBanActive()
         uiStateFlow.update {
             it.copy(
                 subjectName = subjectName,
                 gradeLevel = gradeLevel,
                 remainingSeconds = examRemainingSeconds,
+                isBanActive = isExistingBan,
+                isPermanentLockout = penaltyManager.isPermanentLockout,
+                banRemainingSeconds = if (penaltyManager.isPermanentLockout) {
+                    0L
+                } else {
+                    penaltyManager.remainingBanSeconds.coerceAtLeast(0L)
+                },
+                violationDescription = if (isExistingBan) {
+                    ViolationReason.UNAUTHORIZED_EXIT_ATTEMPT.description
+                } else {
+                    ""
+                },
                 isDarkMode = secureStorage.isDarkMode,
                 isComfortMode = secureStorage.kioskComfortMode,
                 isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -694,7 +760,76 @@ class KioskExamActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleUnauthorizedExitAndLock(reasonMessage: String) {
+        if (hasTriggeredUnauthorizedExit || isFinishingLegitimately) return
+        hasTriggeredUnauthorizedExit = true
+
+        timerJob?.cancel()
+        environmentMonitor.stopMonitoring()
+        kioskEnforcer.stopEnforcement()
+
+        // 1. Simpan sisa waktu dan kunci sesi agar tombol Lanjutkan WAJIB PIN Pengawas + Token Mapel
+        val secureStorage = ExamApp.instance.secureStorage
+        secureStorage.activeExamId = examId
+        secureStorage.activeExamIsMakeup = isMakeupExam
+        secureStorage.remainingExamSeconds = examRemainingSeconds.coerceAtLeast(1L)
+        secureStorage.activeExamRequiresSupervisorResume = true
+        secureStorage.activeExamLeftElapsedMs = SystemClock.elapsedRealtime()
+        secureStorage.activeExamLeftWallMillis = System.currentTimeMillis()
+        penaltyManager.triggerViolation(ViolationReason.UNAUTHORIZED_EXIT_ATTEMPT)
+
+        // 2. Tutup & hapus berkas PDF segera agar soal tidak dapat diintip lewat Recent Apps
+        closePdfResources()
+
+        // 3. Bunyikan alarm keras (tembus mode hening) + getaran panjang agar Pengawas langsung mendengar
+        securityAlertHelper.triggerVibration(durationMs = 700L)
+        securityAlertHelper.playLoudAlarmBeep(durationMs = UNAUTHORIZED_EXIT_ALARM_MS)
+
+        // 4. Tampilkan overlay merah penuh lalu tutup ruang ujian setelah alarm selesai berbunyi
+        runOnUiThread {
+            uiStateFlow.update {
+                it.copy(
+                    isBanActive = true,
+                    isPermanentLockout = true,
+                    violationDescription = reasonMessage,
+                    banRemainingSeconds = 0L,
+                    banStatusMessage = "Menutup sesi ujian... Hubungi Pengawas untuk membuka lewat tombol Lanjutkan."
+                )
+            }
+        }
+
+        pendingExitFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        val finishTask = Runnable {
+            if (!isDestroyed && !isFinishing) {
+                finishAndRemoveTask()
+            }
+        }
+        pendingExitFinishRunnable = finishTask
+        mainHandler.postDelayed(finishTask, UNAUTHORIZED_EXIT_ALARM_MS + 180L)
+    }
+
+    private fun closePdfResources() {
+        try {
+            pdfRenderer?.close()
+        } catch (_: Exception) {
+        }
+        pdfRenderer = null
+
+        try {
+            pdfPfd?.close()
+        } catch (_: Exception) {
+        }
+        pdfPfd = null
+
+        try {
+            activeTempPdfFile?.delete()
+        } catch (_: Exception) {
+        }
+        activeTempPdfFile = null
+    }
+
     private fun handleViolation(reason: ViolationReason) {
+        if (hasTriggeredUnauthorizedExit || isFinishingLegitimately) return
         val banDuration = penaltyManager.triggerViolation(reason)
 
         runOnUiThread {
@@ -775,22 +910,11 @@ class KioskExamActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        pendingExitFinishRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingExitFinishRunnable = null
         timerJob?.cancel()
 
-        try {
-            pdfRenderer?.close()
-        } catch (_: Exception) {
-        }
-
-        try {
-            pdfPfd?.close()
-        } catch (_: Exception) {
-        }
-
-        try {
-            activeTempPdfFile?.delete()
-        } catch (_: Exception) {
-        }
+        closePdfResources()
 
         kioskEnforcer.stopEnforcement()
         environmentMonitor.stopMonitoring()
@@ -798,6 +922,8 @@ class KioskExamActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val UNAUTHORIZED_EXIT_ALARM_MS = 2200
+
         const val EXTRA_EXAM_ID = "extra_exam_id"
         const val EXTRA_SUBJECT_NAME = "extra_subject_name"
         const val EXTRA_GRADE_LEVEL = "extra_grade_level"

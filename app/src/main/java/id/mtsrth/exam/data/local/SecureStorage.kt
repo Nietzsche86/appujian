@@ -146,6 +146,18 @@ class SecureStorage(context: Context) {
         get() = prefs.getBoolean(KEY_ACTIVE_EXAM_IS_MAKEUP, false)
         set(value) = prefs.edit().putBoolean(KEY_ACTIVE_EXAM_IS_MAKEUP, value).apply()
 
+    var activeExamRequiresSupervisorResume: Boolean
+        get() = prefs.getBoolean(KEY_ACTIVE_EXAM_REQUIRES_SUPERVISOR_RESUME, false)
+        set(value) = prefs.edit().putBoolean(KEY_ACTIVE_EXAM_REQUIRES_SUPERVISOR_RESUME, value).apply()
+
+    var activeExamLeftElapsedMs: Long
+        get() = prefs.getLong(KEY_ACTIVE_EXAM_LEFT_ELAPSED_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_ACTIVE_EXAM_LEFT_ELAPSED_MS, value.coerceAtLeast(0L)).apply()
+
+    var activeExamLeftWallMillis: Long
+        get() = prefs.getLong(KEY_ACTIVE_EXAM_LEFT_WALL_MILLIS, 0L)
+        set(value) = prefs.edit().putLong(KEY_ACTIVE_EXAM_LEFT_WALL_MILLIS, value.coerceAtLeast(0L)).apply()
+
     var remainingExamSeconds: Long
         get() = prefs.getLong(KEY_REMAINING_EXAM_SECONDS, 0L)
         set(value) = prefs.edit().putLong(KEY_REMAINING_EXAM_SECONDS, value).apply()
@@ -240,6 +252,13 @@ class SecureStorage(context: Context) {
         prefs.edit().putStringSet(KEY_FINISHED_EXAMS, current).apply()
     }
 
+    fun unmarkExamFinished(examId: String) {
+        val current = getFinishedExams().toMutableSet()
+        if (current.remove(examId)) {
+            prefs.edit().putStringSet(KEY_FINISHED_EXAMS, current).apply()
+        }
+    }
+
     fun isExamFinished(examId: String): Boolean {
         return getFinishedExams().contains(examId)
     }
@@ -248,6 +267,9 @@ class SecureStorage(context: Context) {
         prefs.edit()
             .remove(KEY_ACTIVE_EXAM_ID)
             .remove(KEY_ACTIVE_EXAM_IS_MAKEUP)
+            .remove(KEY_ACTIVE_EXAM_REQUIRES_SUPERVISOR_RESUME)
+            .remove(KEY_ACTIVE_EXAM_LEFT_ELAPSED_MS)
+            .remove(KEY_ACTIVE_EXAM_LEFT_WALL_MILLIS)
             .remove(KEY_REMAINING_EXAM_SECONDS)
             .remove(KEY_VIOLATION_COUNT)
             .remove(KEY_REMAINING_BAN_SECONDS)
@@ -275,6 +297,9 @@ class SecureStorage(context: Context) {
         private const val KEY_PIN_LOCKOUT_UNTIL_MILLIS = "pin_lockout_until_millis"
         private const val KEY_ACTIVE_EXAM_ID = "active_exam_id"
         private const val KEY_ACTIVE_EXAM_IS_MAKEUP = "active_exam_is_makeup"
+        private const val KEY_ACTIVE_EXAM_REQUIRES_SUPERVISOR_RESUME = "active_exam_requires_supervisor_resume"
+        private const val KEY_ACTIVE_EXAM_LEFT_ELAPSED_MS = "active_exam_left_elapsed_ms"
+        private const val KEY_ACTIVE_EXAM_LEFT_WALL_MILLIS = "active_exam_left_wall_millis"
         private const val KEY_REMAINING_EXAM_SECONDS = "remaining_exam_seconds"
         private const val KEY_VIOLATION_COUNT = "violation_count"
         private const val KEY_REMAINING_BAN_SECONDS = "remaining_ban_seconds"

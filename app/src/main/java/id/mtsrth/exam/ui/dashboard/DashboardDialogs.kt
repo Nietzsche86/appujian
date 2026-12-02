@@ -462,9 +462,17 @@ fun TokenInputComposeDialog(
     }
 }
 
+enum class SupervisorAuthMode {
+    MAKEUP_EXAM,
+    RESUME_EXAM,
+    REOPEN_FINISHED
+}
+
 @Composable
-fun MakeupExamComposeDialog(
+fun SupervisorExamAuthComposeDialog(
     exam: ExamItem,
+    mode: SupervisorAuthMode,
+    remainingSeconds: Long = 0L,
     onDismiss: () -> Unit,
     onVerified: (String) -> Unit
 ) {
@@ -478,6 +486,59 @@ fun MakeupExamComposeDialog(
     val hasDailyPin = remember { SupervisorPinHelper.hasDailyPinForToday() }
     val todayLabel = remember { SupervisorPinHelper.getTodayDayLabelId() }
     val totalMinutes = ExamScheduleHelper.getTotalDurationMinutes(exam)
+    val remainingMinutesDisplay = ((remainingSeconds + 59L) / 60L).coerceAtLeast(1L)
+    val pinRequirementLabel = if (hasDailyPin) {
+        "PIN Hari $todayLabel atau PIN Darurat Permanen"
+    } else {
+        "PIN Darurat Permanen"
+    }
+
+    val accentColor = when (mode) {
+        SupervisorAuthMode.RESUME_EXAM -> colors.coralRed
+        SupervisorAuthMode.REOPEN_FINISHED -> if (colors.isDark) Color(0xFF147A58) else colors.deepEmerald
+        SupervisorAuthMode.MAKEUP_EXAM -> colors.warmAmber
+    }
+    val accentSoftBg = when (mode) {
+        SupervisorAuthMode.RESUME_EXAM -> colors.coralRedSoftBg
+        SupervisorAuthMode.REOPEN_FINISHED -> colors.softMintContainer
+        SupervisorAuthMode.MAKEUP_EXAM -> colors.warmAmberSoftBg
+    }
+    val dialogTitle = when (mode) {
+        SupervisorAuthMode.RESUME_EXAM -> "Otorisasi Lanjutkan Ujian"
+        SupervisorAuthMode.REOPEN_FINISHED -> "Buka Ulang Soal Selesai"
+        SupervisorAuthMode.MAKEUP_EXAM -> "Buka Ujian Susulan"
+    }
+    val dialogSubtitle = when (mode) {
+        SupervisorAuthMode.RESUME_EXAM -> {
+            if (remainingSeconds > 0L) {
+                "${exam.subjectName} (Kelas ${exam.gradeLevel}) • Sisa ±$remainingMinutesDisplay Menit"
+            } else {
+                "${exam.subjectName} (Kelas ${exam.gradeLevel})"
+            }
+        }
+        SupervisorAuthMode.REOPEN_FINISHED -> {
+            "${exam.subjectName} (Kelas ${exam.gradeLevel}) • Durasi Penuh $totalMinutes Menit"
+        }
+        SupervisorAuthMode.MAKEUP_EXAM -> {
+            "${exam.subjectName} (Kelas ${exam.gradeLevel}) • Durasi $totalMinutes Menit"
+        }
+    }
+    val dialogDescription = when (mode) {
+        SupervisorAuthMode.RESUME_EXAM -> {
+            "Sesi ujian sempat ditinggalkan atau terputus. Pengawas wajib mengisi $pinRequirementLabel beserta Token Mapel agar siswa dapat melanjutkan ujian."
+        }
+        SupervisorAuthMode.REOPEN_FINISHED -> {
+            "Soal ini sudah berstatus Selesai. Pengawas wajib mengisi $pinRequirementLabel beserta Token Mapel untuk membuka kembali soal dengan durasi penuh $totalMinutes menit."
+        }
+        SupervisorAuthMode.MAKEUP_EXAM -> {
+            "Jadwal ujian ini telah lewat. Pengawas wajib mengisi $pinRequirementLabel beserta Token Soal agar waktu berjalan penuh $totalMinutes menit."
+        }
+    }
+    val submitLabel = when (mode) {
+        SupervisorAuthMode.RESUME_EXAM -> "Lanjutkan"
+        SupervisorAuthMode.REOPEN_FINISHED -> "Buka Ulang"
+        SupervisorAuthMode.MAKEUP_EXAM -> "Buka Susulan"
+    }
 
     var pinText by remember { mutableStateOf("") }
     var pinVisible by remember { mutableStateOf(false) }
@@ -506,25 +567,25 @@ fun MakeupExamComposeDialog(
                         modifier = Modifier
                             .size(42.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(colors.warmAmberSoftBg),
+                            .background(accentSoftBg),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AdminPanelSettings,
-                            contentDescription = "Ujian Susulan",
-                            tint = colors.warmAmber,
+                            contentDescription = dialogTitle,
+                            tint = accentColor,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Buka Ujian Susulan",
+                            text = dialogTitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.inkSlate
                         )
                         Text(
-                            text = "${exam.subjectName} (Kelas ${exam.gradeLevel}) • Durasi $totalMinutes Menit",
+                            text = dialogSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.slateSecondary
                         )
@@ -532,7 +593,7 @@ fun MakeupExamComposeDialog(
                 }
 
                 Text(
-                    text = "Jadwal ujian ini telah lewat. Pengawas wajib mengisi ${if (hasDailyPin) "PIN Hari $todayLabel atau PIN Darurat Permanen" else "PIN Darurat Permanen"} beserta Token Soal agar waktu berjalan penuh $totalMinutes menit.",
+                    text = dialogDescription,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.slateSecondary
                 )
@@ -578,9 +639,9 @@ fun MakeupExamComposeDialog(
                     ),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.warmAmber,
+                        focusedBorderColor = accentColor,
                         unfocusedBorderColor = colors.subtleDivider,
-                        focusedLabelColor = colors.warmAmber
+                        focusedLabelColor = accentColor
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -593,7 +654,7 @@ fun MakeupExamComposeDialog(
                         tokenText = it
                         errorMessage = null
                     },
-                    label = { Text("TOKEN SOAL UJIAN") },
+                    label = { Text("TOKEN MAPEL UJIAN") },
                     placeholder = { Text("Contoh: MTK88") },
                     singleLine = true,
                     enabled = !isVerifying,
@@ -662,7 +723,7 @@ fun MakeupExamComposeDialog(
 
                             if (trimmedToken.isEmpty()) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                errorMessage = "Token soal tidak boleh kosong"
+                                errorMessage = "Token mapel tidak boleh kosong"
                                 return@Button
                             }
 
@@ -721,7 +782,7 @@ fun MakeupExamComposeDialog(
                         enabled = !isVerifying,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.warmAmber,
+                            containerColor = accentColor,
                             contentColor = Color.White
                         ),
                         modifier = Modifier
@@ -736,7 +797,7 @@ fun MakeupExamComposeDialog(
                                 color = Color.White
                             )
                         } else {
-                            Text("Buka Susulan")
+                            Text(submitLabel)
                         }
                     }
                 }

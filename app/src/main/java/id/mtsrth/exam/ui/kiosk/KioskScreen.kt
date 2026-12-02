@@ -745,8 +745,8 @@ private fun ViolationBanOverlay(
     val min = uiState.banRemainingSeconds / 60
     val sec = uiState.banRemainingSeconds % 60
     val banCountdownText = when {
-        uiState.isPermanentLockout -> stringResource(id = R.string.msg_permanent_ban)
         uiState.banStatusMessage != null -> uiState.banStatusMessage
+        uiState.isPermanentLockout -> stringResource(id = R.string.msg_permanent_ban)
         else -> stringResource(id = R.string.countdown_ban, min, sec)
     }
 

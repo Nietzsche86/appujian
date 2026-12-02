@@ -18,7 +18,7 @@ class KioskEnforcer(
     private var isEnforcing = false
     private var wasPinned = false
     private var isGracePeriodActive = false
-    private val checkIntervalMs = 500L
+    private val checkIntervalMs = 250L
 
     private val clearGraceRunnable = Runnable {
         isGracePeriodActive = false

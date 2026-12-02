@@ -65,7 +65,8 @@ class DashboardActivity : AppCompatActivity() {
     private var showBrandedSplash by mutableStateOf(false)
     private var showDeviceRequirementDialog by mutableStateOf(false)
     private var pendingTokenExam by mutableStateOf<ExamItem?>(null)
-    private var pendingMakeupExam by mutableStateOf<ExamItem?>(null)
+    private var pendingSupervisorAuth by mutableStateOf<Pair<ExamItem, SupervisorAuthMode>?>(null)
+    private var pendingSupervisorRemainingSeconds by mutableStateOf(0L)
     private var pendingGradeSwitch by mutableStateOf<Int?>(null)
 
     private val hardwareReceiver = object : BroadcastReceiver() {
@@ -227,13 +228,15 @@ class DashboardActivity : AppCompatActivity() {
                     )
                 }
 
-                pendingMakeupExam?.let { exam ->
-                    MakeupExamComposeDialog(
+                pendingSupervisorAuth?.let { (exam, authMode) ->
+                    SupervisorExamAuthComposeDialog(
                         exam = exam,
-                        onDismiss = { pendingMakeupExam = null },
+                        mode = authMode,
+                        remainingSeconds = pendingSupervisorRemainingSeconds,
+                        onDismiss = { pendingSupervisorAuth = null },
                         onVerified = { token ->
-                            pendingMakeupExam = null
-                            startExamActivity(exam, token, isMakeup = true)
+                            pendingSupervisorAuth = null
+                            handleSupervisorAuthSuccess(exam, authMode, token)
                         }
                     )
                 }
@@ -829,11 +832,6 @@ class DashboardActivity : AppCompatActivity() {
         val exam = itemUi.exam
         val secureStorage = ExamApp.instance.secureStorage
 
-        if (secureStorage.isExamFinished(exam.id)) {
-            Toast.makeText(this, "Ujian ini telah selesai dikerjakan.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
         if (!itemUi.isFilePresent) {
             downloadExamFile(exam)
             return
@@ -850,6 +848,55 @@ class DashboardActivity : AppCompatActivity() {
             Toast.makeText(
                 this,
                 "Jam/tanggal perangkat terdeteksi tidak sesuai atau dimundurkan! Aktifkan Tanggal & Waktu Otomatis lalu sinkronisasi ulang.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val activeId = secureStorage.activeExamId
+        val isFinished = secureStorage.isExamFinished(exam.id)
+
+        // 1. Soal berstatus SELESAI -> boleh dibuka kembali dengan PIN Pengawas + Token Mapel (durasi penuh)
+        if (isFinished) {
+            if (!activeId.isNullOrBlank() && activeId != exam.id) {
+                Toast.makeText(
+                    this,
+                    "Masih ada sesi ujian lain yang sedang berlangsung. Selesaikan terlebih dahulu.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            pendingSupervisorRemainingSeconds = 0L
+            pendingSupervisorAuth = exam to SupervisorAuthMode.REOPEN_FINISHED
+            return
+        }
+
+        // 2. Soal berstatus SEDANG_UJIAN (tombol "Lanjutkan") -> WAJIB PIN Pengawas + Token Mapel
+        if (activeId == exam.id) {
+            val adjustedRemaining = computeAdjustedRemainingSeconds(secureStorage)
+            if (adjustedRemaining <= 0L) {
+                secureStorage.markExamFinished(exam.id)
+                secureStorage.resetActiveExamSession()
+                ExamReminderScheduler.rescheduleFromStorage(this)
+                refreshExamList()
+                updateExamStatistics()
+                Toast.makeText(
+                    this,
+                    "Sisa waktu ujian telah habis saat keluar aplikasi. Ketuk Buka Ulang (PIN Pengawas + Token) untuk membuka kembali dengan durasi penuh.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            pendingSupervisorRemainingSeconds = adjustedRemaining
+            pendingSupervisorAuth = exam to SupervisorAuthMode.RESUME_EXAM
+            return
+        }
+
+        // Cegah siswa menimpa sesi ujian lain yang masih tertinggal/terkunci
+        if (!activeId.isNullOrBlank() && activeId != exam.id) {
+            Toast.makeText(
+                this,
+                "Masih ada sesi ujian sebelumnya yang belum diselesaikan. Lanjutkan & selesaikan ujian tersebut terlebih dahulu.",
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -873,10 +920,77 @@ class DashboardActivity : AppCompatActivity() {
                 ).show()
             }
             ExamScheduleHelper.ScheduleState.EXPIRED -> {
-                pendingMakeupExam = exam
+                pendingSupervisorRemainingSeconds = 0L
+                pendingSupervisorAuth = exam to SupervisorAuthMode.MAKEUP_EXAM
             }
             ExamScheduleHelper.ScheduleState.ACTIVE -> {
                 pendingTokenExam = exam
+            }
+        }
+    }
+
+    private fun computeAdjustedRemainingSeconds(secureStorage: id.mtsrth.exam.data.local.SecureStorage): Long {
+        val savedRemaining = secureStorage.remainingExamSeconds
+        if (savedRemaining <= 0L) return 0L
+
+        val leftElapsed = secureStorage.activeExamLeftElapsedMs
+        val leftWall = secureStorage.activeExamLeftWallMillis
+        val currentElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        val currentWall = System.currentTimeMillis()
+
+        val awaySeconds = when {
+            leftElapsed > 0L && currentElapsed >= leftElapsed -> (currentElapsed - leftElapsed) / 1000L
+            leftWall > 0L && currentWall > leftWall -> (currentWall - leftWall) / 1000L
+            else -> 0L
+        }.coerceAtLeast(0L)
+
+        return (savedRemaining - awaySeconds).coerceAtLeast(0L)
+    }
+
+    private fun handleSupervisorAuthSuccess(
+        exam: ExamItem,
+        mode: SupervisorAuthMode,
+        token: String
+    ) {
+        val secureStorage = ExamApp.instance.secureStorage
+        when (mode) {
+            SupervisorAuthMode.RESUME_EXAM -> {
+                val updatedRemaining = computeAdjustedRemainingSeconds(secureStorage)
+                if (updatedRemaining <= 0L) {
+                    secureStorage.markExamFinished(exam.id)
+                    secureStorage.resetActiveExamSession()
+                    ExamReminderScheduler.rescheduleFromStorage(this)
+                    refreshExamList()
+                    updateExamStatistics()
+                    Toast.makeText(
+                        this,
+                        "Sisa waktu ujian telah habis. Gunakan Buka Ulang jika ingin membuka kembali dengan durasi penuh.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                secureStorage.remainingExamSeconds = updatedRemaining
+                secureStorage.activeExamRequiresSupervisorResume = false
+                secureStorage.activeExamLeftElapsedMs = 0L
+                secureStorage.activeExamLeftWallMillis = 0L
+                secureStorage.violationCount = 0
+                secureStorage.remainingBanSeconds = 0L
+
+                val trustedNow = ExamScheduleHelper.getTrustedNowMillis(secureStorage)
+                val resumeAsMakeup = secureStorage.activeExamIsMakeup ||
+                    ExamScheduleHelper.getScheduleState(exam, trustedNow) == ExamScheduleHelper.ScheduleState.EXPIRED
+                startExamActivity(exam, token, isMakeup = resumeAsMakeup)
+            }
+            SupervisorAuthMode.REOPEN_FINISHED -> {
+                secureStorage.unmarkExamFinished(exam.id)
+                secureStorage.resetActiveExamSession()
+                ExamReminderScheduler.rescheduleFromStorage(this)
+                refreshExamList()
+                updateExamStatistics()
+                startExamActivity(exam, token, isMakeup = true)
+            }
+            SupervisorAuthMode.MAKEUP_EXAM -> {
+                startExamActivity(exam, token, isMakeup = true)
             }
         }
     }

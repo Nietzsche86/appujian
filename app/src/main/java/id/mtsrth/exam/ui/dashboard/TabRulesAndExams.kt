@@ -1101,8 +1101,8 @@ private fun ExamItemPrestigeCard(
     val ctaSolidBg = if (colors.isDark) Color(0xFF147A58) else colors.deepEmerald
 
     val (buttonText, buttonBg, buttonFg, buttonEnabled) = when {
-        isFinished -> Quad("Selesai", colors.vibrantTealSoftBg, colors.deepEmerald, true)
-        isInProgress -> Quad("Lanjutkan", ctaSolidBg, Color.White, true)
+        isFinished -> Quad("Buka Ulang", colors.vibrantTealSoftBg, colors.deepEmerald, true)
+        isInProgress -> Quad("Lanjutkan", colors.coralSolidAction, Color.White, true)
         item.status == ExamStatus.BELUM_DIUNDUH &&
             (scheduleState == ExamScheduleHelper.ScheduleState.ACTIVE || isMakeupAvailable) -> {
             Quad("Unduh", ctaSolidBg, Color.White, !isDownloading)
@@ -1144,8 +1144,8 @@ private fun ExamItemPrestigeCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("exam_card_${exam.id}"),
-        containerColor = if (isInProgress) colors.softMintContainer.copy(alpha = 0.45f) else colors.pureCrispWhite,
-        borderColor = if (isInProgress) colors.softMintBorder else colors.cardBorder,
+        containerColor = if (isInProgress) colors.coralRedSoftBg.copy(alpha = 0.45f) else colors.pureCrispWhite,
+        borderColor = if (isInProgress) colors.coralRedSoftBorder else colors.cardBorder,
         shadowElevation = if (isInProgress) 2.dp else 1.dp
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -1161,13 +1161,13 @@ private fun ExamItemPrestigeCard(
                             .size(8.dp)
                             .graphicsLayer { alpha = pulseAlpha }
                             .clip(CircleShape)
-                            .background(colors.vibrantTeal)
+                            .background(colors.coralRed)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "SESI SEDANG BERLANGSUNG • KETUK LANJUTKAN",
+                        text = "SESI TERKUNCI • WAJIB PIN PENGAWAS UNTUK LANJUTKAN",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.deepEmerald
+                        color = colors.coralRed
                     )
                 }
             }
@@ -1285,7 +1285,14 @@ private fun ExamItemPrestigeCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.slateSecondary
                         )
-                        if (item.isFilePresent && !isFinished) {
+                        if (isFinished) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "• Selesai",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.vibrantTeal
+                            )
+                        } else if (item.isFilePresent) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "• Siap Offline",
@@ -1382,8 +1389,8 @@ private fun ExamItemPrestigeCard(
                         )
                     } else {
                         val actionIcon = when {
-                            isFinished -> Icons.Rounded.CheckCircle
-                            isInProgress -> Icons.Rounded.Shield
+                            isFinished -> Icons.Rounded.AdminPanelSettings
+                            isInProgress -> Icons.Rounded.AdminPanelSettings
                             item.status == ExamStatus.BELUM_DIUNDUH &&
                                 (scheduleState == ExamScheduleHelper.ScheduleState.ACTIVE || isMakeupAvailable) -> Icons.Rounded.CloudDownload
                             isMakeupAvailable -> Icons.Rounded.AdminPanelSettings
